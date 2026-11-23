@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfig, configSchema } from '../src/config.js';
 import { handleInteraction } from '../src/handlers/interactionHandler.js';
 import { startDailyScheduler } from '../src/scheduler.js';
-import { formatAssignmentMessage } from '../src/services/assignmentMessages.js';
+import { ASSIGNMENT_FAILURE_HEADING, formatAssignmentMessage } from '../src/services/assignmentMessages.js';
 import { runForumCleanup } from '../src/services/forumManager.js';
 import { getUpcomingAssignments, WebClassError, WEBCLASS_RETRY_INTERVAL_MS } from '../src/services/webClass.js';
 
@@ -210,16 +210,54 @@ describe('WebClass assignments on Discord', () => {
     const job = startDailyScheduler(client);
     try {
       await vi.advanceTimersByTimeAsync(1000);
-      expect(todaySend).toHaveBeenCalledOnce(); // The welcome message.
+      expect(todaySend).toHaveBeenCalledTimes(2); // The welcome message and the sign-in notice.
+      expect(todaySend).toHaveBeenLastCalledWith(expect.objectContaining({
+        content: expect.stringContaining(ASSIGNMENT_FAILURE_HEADING),
+      }));
       expect(today.topic).toBe(pendingTopic);
       expect(runForumCleanup).toHaveBeenCalledOnce();
 
       await vi.advanceTimersByTimeAsync(WEBCLASS_RETRY_INTERVAL_MS);
-      expect(todaySend).toHaveBeenCalledTimes(2);
+      expect(todaySend).toHaveBeenCalledTimes(3);
       expect(today.topic).toBe(publishedTopic);
       expect(create).toHaveBeenCalledOnce();
       expect(pastSend).toHaveBeenCalledOnce();
       expect(runForumCleanup).toHaveBeenCalledOnce();
+    } finally {
+      job.stop();
+    }
+  });
+
+  it('posts one sign-in notice per day while WebClass keeps failing, and still posts the list once it recovers', async () => {
+    const runbook = 'npm run webclass:login';
+    vi.mocked(getUpcomingAssignments)
+      .mockRejectedValueOnce(new WebClassError('WebClass のセッションが無効です。運用者が再ログインしてください。'))
+      .mockRejectedValueOnce(new WebClassError('WebClass のセッションが無効です。運用者が再ログインしてください。'))
+      .mockResolvedValue(assignments);
+    const { client, today, todaySend, readHistory } = mockDiscord();
+    const job = startDailyScheduler(client);
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(todaySend).toHaveBeenCalledTimes(2); // The welcome message and the first sign-in notice.
+      expect(todaySend).toHaveBeenLastCalledWith({
+        content: expect.stringContaining(runbook),
+        allowedMentions: { parse: [] },
+        flags: [MessageFlags.SuppressNotifications],
+      });
+      expect(today.topic).toBe(pendingTopic);
+
+      await vi.advanceTimersByTimeAsync(WEBCLASS_RETRY_INTERVAL_MS);
+      expect(getUpcomingAssignments).toHaveBeenCalledTimes(2);
+      expect(todaySend).toHaveBeenCalledTimes(2); // No duplicate notice for the same retry failure.
+      expect(readHistory).toHaveBeenCalledTimes(3); // The first notice check, then the post and notice checks.
+      expect(today.topic).toBe(pendingTopic);
+
+      await vi.advanceTimersByTimeAsync(WEBCLASS_RETRY_INTERVAL_MS);
+      expect(todaySend).toHaveBeenCalledTimes(3); // The assignment list after WebClass recovered.
+      expect(todaySend).toHaveBeenLastCalledWith(expect.objectContaining({
+        content: expect.stringContaining(firstRow),
+      }));
+      expect(today.topic).toBe(publishedTopic);
     } finally {
       job.stop();
     }

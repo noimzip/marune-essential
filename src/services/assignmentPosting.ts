@@ -9,8 +9,8 @@ import {
 } from 'discord.js';
 import { getConfig } from '../config.js';
 import { calculateDiffDays, formatJSTDateSlash } from '../utils/dateUtils.js';
-import { ASSIGNMENT_MESSAGE_HEADING, formatAssignmentMessage } from './assignmentMessages.js';
-import { getUpcomingAssignments, WEBCLASS_RETRY_INTERVAL_MS } from './webClass.js';
+import { ASSIGNMENT_FAILURE_HEADING, ASSIGNMENT_MESSAGE_HEADING, formatAssignmentFailureMessage, formatAssignmentMessage } from './assignmentMessages.js';
+import { type Assignment, getUpcomingAssignments, WebClassError, WEBCLASS_RETRY_INTERVAL_MS } from './webClass.js';
 
 export function pendingAssignmentTopic(date: Date): string {
   return 'WebClass 課題一覧（' + formatJSTDateSlash(date) + '・投稿待ち）';
@@ -32,18 +32,16 @@ function isPendingAssignmentChannel(
     && calculateDiffDays(channel.name, date, channel.createdAt) === 0;
 }
 
-async function hasAssignmentPost(channel: TextChannel, botId: Snowflake): Promise<boolean> {
-  // The API can return an empty list rather than an error when the history permission is absent.
-  if (!channel.permissionsFor(botId)?.has(PermissionFlagsBits.ReadMessageHistory)) {
-    throw new Error('Read Message History is required to resume a pending assignment post.');
-  }
-
+async function findBotPost(
+  channel: TextChannel,
+  botId: Snowflake,
+  heading: string,
+): Promise<boolean> {
   const limit = 100;
   let before: Snowflake | undefined;
   while (true) {
     const messages = await channel.messages.fetch({ before, limit, cache: false });
-    if (messages.some(({ author, content }) => author.id === botId
-      && content.startsWith(ASSIGNMENT_MESSAGE_HEADING))) {
+    if (messages.some(({ author, content }) => author.id === botId && content.startsWith(heading))) {
       return true;
     }
     if (messages.size < limit) return false;
@@ -51,6 +49,20 @@ async function hasAssignmentPost(channel: TextChannel, botId: Snowflake): Promis
     if (!oldest || oldest === before) throw new Error('Discord did not advance the message history cursor.');
     before = oldest;
   }
+}
+
+async function hasAssignmentPost(channel: TextChannel, botId: Snowflake): Promise<boolean> {
+  // The API can return an empty list rather than an error when the history permission is absent.
+  if (!channel.permissionsFor(botId)?.has(PermissionFlagsBits.ReadMessageHistory)) {
+    throw new Error('Read Message History is required to resume a pending assignment post.');
+  }
+  return findBotPost(channel, botId, ASSIGNMENT_MESSAGE_HEADING);
+}
+
+async function hasFailureNotice(channel: TextChannel, botId: Snowflake): Promise<boolean> {
+  // Without history access the notice cannot be deduplicated; try sending rather than giving up silently.
+  if (!channel.permissionsFor(botId)?.has(PermissionFlagsBits.ReadMessageHistory)) return false;
+  return findBotPost(channel, botId, ASSIGNMENT_FAILURE_HEADING).catch(() => false);
 }
 
 export function startAssignmentPosting(client: Client) {
@@ -71,6 +83,21 @@ export function startAssignmentPosting(client: Client) {
     return null;
   }
 
+  async function sendFailureNotice(channel: TextChannel, date: Date, categoryId: string, reason: string) {
+    const botId = client.user?.id;
+    if (!botId) throw new Error('Discord client user is unavailable.');
+    if (!isCurrentDay(date)) return;
+    if (await hasFailureNotice(channel, botId)) return;
+
+    const current = await channel.fetch(true);
+    if (!isCurrentDay(date) || !isPendingAssignmentChannel(current, date, categoryId)) return;
+    await current.send({
+      ...formatAssignmentFailureMessage(reason),
+      flags: [MessageFlags.SuppressNotifications],
+    });
+    console.warn(`[Scheduler] WebClass 課題取得失敗の通知を #${current.name} に投稿しました。`);
+  }
+
   async function publish(channel: TextChannel, date: Date, categoryId: string, freshlyCreated: boolean) {
     const botId = client.user?.id;
     if (!botId) throw new Error('Discord client user is unavailable.');
@@ -78,7 +105,19 @@ export function startAssignmentPosting(client: Client) {
     const delivered = !freshlyCreated && await hasAssignmentPost(channel, botId);
     if (!isCurrentDay(date)) return;
     if (!delivered) {
-      const assignments = await getUpcomingAssignments(new Date(), freshlyCreated);
+      let assignments: Assignment[];
+      try {
+        assignments = await getUpcomingAssignments(new Date(), freshlyCreated);
+      } catch (error) {
+        // A WebClass failure means the operator has to sign in again; tell the channel once per day.
+        if (error instanceof WebClassError) {
+          await sendFailureNotice(channel, date, categoryId, error.message)
+            .catch((noticeError: unknown) => {
+              console.error('[Scheduler] WebClass 失敗通知の投稿に失敗しました。', noticeError);
+            });
+        }
+        throw error;
+      }
       if (!isCurrentDay(date)) return;
 
       const current = await channel.fetch(true);
