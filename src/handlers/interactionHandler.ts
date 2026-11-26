@@ -1,6 +1,7 @@
 import {
   type ButtonInteraction,
   ChannelFlags,
+  type ChannelManager,
   ChannelType,
   type ForumChannel,
   type GuildBasedChannel,
@@ -34,12 +35,22 @@ async function fetchCurrentGuildChannel(
   interaction: ButtonInteraction,
   channelId: string,
 ): Promise<GuildBasedChannel | null> {
+  let channel: Awaited<ReturnType<ChannelManager['fetch']>> | Awaited<ReturnType<ChannelManager['fetch']>>[] | null;
   try {
-    const channel =
-      (await interaction.guild?.channels.fetch(channelId, CHANNEL_FETCH_OPTIONS)) ??
-      (await interaction.client.channels.fetch(channelId, CHANNEL_FETCH_OPTIONS));
-    return channel && 'guildId' in channel && channel.guildId === interaction.guildId
-      ? channel
+    channel = interaction.guild
+      ? await interaction.guild.channels.fetch(channelId, CHANNEL_FETCH_OPTIONS)
+      : null;
+  } catch (guildError) {
+    // discord.js throws (e.g. 10003 UnknownChannel) instead of returning null;
+    // fall through to the client-level lookup before giving up.
+    console.error('[InteractionHandler] Guild channel lookup failed, trying client-level fetch:', guildError);
+    channel = null;
+  }
+
+  try {
+    channel ??= await interaction.client.channels.fetch(channelId, CHANNEL_FETCH_OPTIONS);
+    return channel && typeof channel === 'object' && 'guildId' in channel && channel.guildId === interaction.guildId
+      ? (channel as GuildBasedChannel)
       : null;
   } catch (error) {
     console.error('[InteractionHandler] Failed to verify current channel:', error);
@@ -93,6 +104,12 @@ async function handleDisposableChannelButton(
     const executorTag = interaction.user.tag ?? interaction.user.username;
     try {
       await channel.delete(`ユーザー承認による使い捨てチャンネル手動削除 (実行者: ${executorTag})`);
+      try {
+        await interaction.editReply({ content: '✅ チャンネルを削除しました。' });
+      } catch (editError) {
+        // The channel is gone; the ephemeral edit can fail (token/route issues) — nothing more to do.
+        console.error('[Button:Confirm] Failed to update the deletion result reply:', editError);
+      }
     } catch (error) {
       await replyDeleteError(interaction, error, 'チャンネル');
     }
@@ -155,6 +172,34 @@ async function forumDeleteBlockReason(
   } catch (error) {
     console.error('[ForumButton] Failed to verify current thread messages:', error);
     return 'トピックの投稿を確認できないため、削除を見送りました。';
+  }
+}
+
+/**
+ * Validates that the keep-button target message is one of this bot's own forum
+ * cleanup confirmation messages (same contract as the delete path).
+ */
+async function forumKeepBlockReason(
+  interaction: ButtonInteraction,
+  thread: ThreadChannel,
+  forum: ForumChannel,
+): Promise<string | undefined> {
+  try {
+    const bot = forum.guild.members.me ?? await forum.guild.members.fetchMe();
+    if (!forum.permissionsFor(bot)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
+      return 'トピックの投稿を確認する権限がないため、見送り処理を実行できません。';
+    }
+
+    const confirmation = await thread.messages.fetch({
+      message: interaction.message.id,
+      ...CHANNEL_FETCH_OPTIONS,
+    });
+    if (classifyForumBotMessage(confirmation, bot.id) !== 'confirm') {
+      return '現在有効な削除確認ではないため、見送り処理を実行できません。';
+    }
+  } catch (error) {
+    console.error('[ForumButton] Failed to verify the keep target message:', error);
+    return 'トピックの投稿を確認できないため、見送り処理を実行できません。';
   }
 }
 
@@ -228,6 +273,15 @@ async function handleForumThreadButton(interaction: ButtonInteraction): Promise<
         }
       }
     }
+    return;
+  }
+
+  // The keep path must validate the confirmation message just like the delete path:
+  // a forged forum_thread_delete_keep button from another bot/webhook must not be
+  // edited into a keep decision.
+  const invalidMessage = await forumKeepBlockReason(interaction, thread, forum);
+  if (invalidMessage) {
+    await interaction.followUp({ content: `⚠️ ${invalidMessage}`, flags: [MessageFlags.Ephemeral] });
     return;
   }
 

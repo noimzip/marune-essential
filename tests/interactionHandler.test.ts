@@ -184,11 +184,41 @@ describe('interactionHandler', () => {
       expect(channel.delete).toHaveBeenCalledWith(
         expect.stringContaining('ユーザー承認による使い捨てチャンネル手動削除')
       );
+      expect(interaction.editReply).toHaveBeenLastCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('チャンネルを削除しました') })
+      );
+    });
+
+    it('does not throw when the success editReply fails after channel deletion', async () => {
+      const channel = makeDisposableChannel();
+      const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id, channel);
+      interaction.editReply.mockImplementation(async (options: any) => {
+        if (options?.content?.includes('削除しました')) {
+          throw new Error('webhook token expired');
+        }
+        return undefined;
+      });
+
+      await expect(run()).resolves.toBeUndefined();
+
+      expect(channel.delete).toHaveBeenCalledOnce();
     });
 
     it('falls back to a fresh client lookup when the channel is missing in the guild lookup', async () => {
       const channel = makeDisposableChannel();
       const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id);
+      interaction.client.channels.fetch.mockResolvedValue(channel);
+
+      await run();
+
+      expect(interaction.client.channels.fetch).toHaveBeenCalledWith(channel.id, { force: true, cache: false });
+      expect(channel.delete).toHaveBeenCalledOnce();
+    });
+
+    it('falls back to a fresh client lookup when the guild fetch throws (10003)', async () => {
+      const channel = makeDisposableChannel();
+      const { interaction, fetch, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id);
+      fetch.mockRejectedValue({ code: 10003, message: 'Unknown Channel' });
       interaction.client.channels.fetch.mockResolvedValue(channel);
 
       await run();
@@ -455,6 +485,47 @@ describe('interactionHandler', () => {
       expect(thread.delete).not.toHaveBeenCalled();
       expect(interaction.editReply).toHaveBeenCalledWith(
         expect.objectContaining({ content: expect.stringContaining('現在有効な削除確認ではない') })
+      );
+    });
+
+    it('rejects a forged keep button whose message is not this bot’s confirmation', async () => {
+      const { forum, thread, confirmation } = makeForumThread();
+      confirmation.author = { id: 'another-bot' };
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CANCEL_KEEP, thread.id, thread, forum);
+
+      await run();
+
+      expect(thread.messages.fetch).toHaveBeenCalledWith({ message: 'confirmation', force: true, cache: false });
+      expect(interaction.editReply).not.toHaveBeenCalled();
+      expect(interaction.followUp).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('現在有効な削除確認ではない') })
+      );
+      expect(thread.setArchived).not.toHaveBeenCalled();
+    });
+
+    it('rejects a keep button when the target message cannot be fetched', async () => {
+      const { forum, thread } = makeForumThread();
+      thread.messages.fetch.mockRejectedValue(new Error('message deleted'));
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CANCEL_KEEP, thread.id, thread, forum);
+
+      await run();
+
+      expect(interaction.editReply).not.toHaveBeenCalled();
+      expect(interaction.followUp).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('投稿を確認できない') })
+      );
+    });
+
+    it('rejects a keep button when the bot lacks permission to verify the message', async () => {
+      const { forum, thread } = makeForumThread();
+      forum.permissionsFor.mockReturnValue({ has: () => false });
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CANCEL_KEEP, thread.id, thread, forum);
+
+      await run();
+
+      expect(thread.messages.fetch).not.toHaveBeenCalled();
+      expect(interaction.followUp).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('権限がない') })
       );
     });
 
