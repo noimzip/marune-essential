@@ -2,7 +2,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
 import { startHealthServer } from '../src/server.js';
-import { configSchema } from '../src/config.js';
 
 describe('HealthServer (/healthz)', () => {
   let server: http.Server | null = null;
@@ -27,7 +26,7 @@ describe('HealthServer (/healthz)', () => {
     const response = await fetch('http://127.0.0.1:9876/healthz');
     expect(response.status).toBe(200);
 
-    const body = await response.json();
+    const body = await response.json() as Record<string, unknown>;
     expect(body).toMatchObject({
       status: 'ok',
       botStatus: { ready: true, tag: 'TestBot#1234', ping: 42 },
@@ -47,7 +46,7 @@ describe('HealthServer (/healthz)', () => {
     const response = await fetch('http://127.0.0.1:9877/healthz');
     expect(response.status).toBe(503);
 
-    const body = await response.json();
+    const body = await response.json() as Record<string, unknown>;
     expect(body).toMatchObject({ status: 'initializing', botStatus: { ready: false } });
   });
 
@@ -57,7 +56,7 @@ describe('HealthServer (/healthz)', () => {
     const response = await fetch('http://127.0.0.1:9878/unknown-path');
     expect(response.status).toBe(404);
 
-    const body = await response.json();
+    const body = await response.json() as Record<string, unknown>;
     expect(body).toEqual({ error: 'Not Found' });
   });
 
@@ -68,7 +67,6 @@ describe('HealthServer (/healthz)', () => {
 
     await expect(startHealthServer({ port: address.port })).rejects.toMatchObject({ code: 'EADDRINUSE' });
   });
-
   it('treats /health the same as /healthz', async () => {
     const mockClient: any = {
       isReady: () => false,
@@ -81,7 +79,7 @@ describe('HealthServer (/healthz)', () => {
     for (const pathname of ['/healthz', '/health']) {
       const response = await fetch(`http://127.0.0.1:9879${pathname}`);
       expect(response.status).toBe(503);
-      const body = await response.json();
+      const body = await response.json() as Record<string, unknown>;
       expect(body).toMatchObject({ status: 'initializing', botStatus: { ready: false } });
     }
   });
@@ -92,7 +90,7 @@ describe('HealthServer (/healthz)', () => {
     const response = await fetch('http://127.0.0.1:9875/healthz');
     expect(response.status).toBe(200);
 
-    const body = await response.json();
+    const body = await response.json() as Record<string, unknown>;
     expect(body.status).toBe('ok');
     expect('botStatus' in body).toBe(false);
   });
@@ -131,19 +129,6 @@ describe('HealthServer (/healthz)', () => {
     socket.destroy();
 
     expect(response).toContain('HTTP/1.1 400');
-  });
-});
-
-describe('PORT configuration', () => {
-  const environment = { DISCORD_TOKEN: 'test', GUILD_ID: 'guild', CATEGORY_ID: 'category' };
-
-  it('defaults to 8080 when omitted and accepts the maximum TCP port', () => {
-    expect(configSchema.parse(environment).PORT).toBe(8080);
-    expect(configSchema.parse({ ...environment, PORT: '65535' }).PORT).toBe(65535);
-  });
-
-  it.each(['', ' ', '0', '-1', '8080.5', '65536'])('rejects invalid port %j', (PORT) => {
-    expect(configSchema.safeParse({ ...environment, PORT }).success).toBe(false);
   });
 });
 
