@@ -11,7 +11,7 @@ const referenceDate = new Date('2026-02-09T00:00:00+09:00');
 function makeFixture() {
   setConfig(configSchema.parse({ DISCORD_TOKEN: 'unused', GUILD_ID: guildId, CATEGORY_ID: categoryId }));
   const channels = {
-    fetch: vi.fn().mockResolvedValue(new Map([[categoryId, { type: ChannelType.GuildCategory }]])),
+    fetch: vi.fn().mockResolvedValue(new Map([[categoryId, { type: ChannelType.GuildCategory, permissionsFor: () => ({ has: () => true }) }]])),
     create: vi.fn().mockResolvedValue({
       name: '使い捨て会話_02月09日',
       send: vi.fn().mockResolvedValue({}),

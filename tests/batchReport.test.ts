@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AttachmentPayload, ChatInputCommandInteraction, InteractionEditReplyOptions } from 'discord.js';
 import { handleDailyBatchRun } from '../src/commands/dailyBatchRun.js';
 import { handleTestForumCleanup } from '../src/commands/testForumCleanup.js';
@@ -45,6 +45,10 @@ describe('admin command report delivery', () => {
     skippedChannels: [],
     errors: ['最初のエラー', '最後のエラー'],
   };
+
+  beforeEach(() => {
+    setConfig(configSchema.parse({ DISCORD_TOKEN: 'test', GUILD_ID: 'guild', CATEGORY_ID: 'category' }));
+  });
 
   it('keeps daily batch counts in the message and puts all long names and errors in the attachment', async () => {
     vi.spyOn(channelManager, 'runDailyLifecycle').mockResolvedValue(dailyResult);

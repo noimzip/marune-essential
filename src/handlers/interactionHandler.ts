@@ -5,6 +5,7 @@ import {
   type ForumChannel,
   type GuildBasedChannel,
   Interaction,
+  MessageFlags,
   PermissionFlagsBits,
   type ThreadChannel,
 } from 'discord.js';
@@ -71,7 +72,7 @@ async function handleDisposableChannelButton(
   const { customId } = interaction;
 
   if (customId === BUTTON_IDS.CONFIRM_DELETE) {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     const config = getConfig();
     const channel = interaction.guildId === config.GUILD_ID
       ? await fetchCurrentGuildChannel(interaction, interaction.channelId)
@@ -110,7 +111,7 @@ async function handleDisposableChannelButton(
       if (!interaction.replied && !interaction.deferred) {
         await interaction.reply({
           content: `⚠️ 保留処理に失敗しました: ${updateErr.message ?? updateErr}`,
-          ephemeral: true,
+          flags: [MessageFlags.Ephemeral],
         });
       }
     }
@@ -160,7 +161,7 @@ async function forumDeleteBlockReason(
 async function handleForumThreadButton(interaction: ButtonInteraction): Promise<void> {
   const deleting = interaction.customId === FORUM_BUTTON_IDS.CONFIRM_DELETE;
   if (deleting) {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
   } else {
     await interaction.deferUpdate();
   }
@@ -177,7 +178,7 @@ async function handleForumThreadButton(interaction: ButtonInteraction): Promise<
     if (deleting) {
       await interaction.editReply({ content });
     } else {
-      await interaction.followUp({ content, ephemeral: true });
+      await interaction.followUp({ content, flags: [MessageFlags.Ephemeral] });
     }
     return;
   }
@@ -244,7 +245,7 @@ async function handleForumThreadButton(interaction: ButtonInteraction): Promise<
     console.error('[ForumButton] Failed to update the keep message:', error);
     await interaction.followUp({
       content: '⚠️ 見送り処理に失敗しました。',
-      ephemeral: true,
+      flags: [MessageFlags.Ephemeral],
     });
   }
 }
@@ -269,7 +270,7 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
       if (!memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
         await interaction.reply({
           content: '❌ この操作を実行するには「チャンネルの管理」権限が必要です。',
-          ephemeral: true,
+          flags: [MessageFlags.Ephemeral],
         });
         return;
       }

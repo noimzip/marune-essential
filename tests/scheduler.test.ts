@@ -51,7 +51,10 @@ function makeChannel(name: string, createdAt: Date) {
 }
 
 function mockDiscord(...existingChannels: ReturnType<typeof makeChannel>[]) {
-  const channels = new Map<string, object>([[categoryId, { type: ChannelType.GuildCategory }]]);
+  const channels = new Map<string, object>([[categoryId, {
+    type: ChannelType.GuildCategory,
+    permissionsFor: () => ({ has: () => true }),
+  }]]);
   for (const channel of existingChannels) channels.set(channel.name, channel);
   const create = vi.fn(async ({ name }: { name: string; topic?: string }) => {
     const channel = makeChannel(name, new Date());
@@ -121,8 +124,49 @@ describe('today’s disposable channel recovery', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(create).toHaveBeenCalledTimes(2);
     expect(channels.has(formatChannelName(midnight))).toBe(true);
+    // The creation failure was captured in result.errors, so the retry only re-attempts
+    // creation; past-channel and forum work are not repeated.
     expect(past.send).toHaveBeenCalledOnce();
     expect(runForumCleanup).toHaveBeenCalledOnce();
+  });
+
+  it('retries the full lifecycle and forum cleanup after a midnight batch failure', async () => {
+    const past = makeChannel(formatChannelName(yesterday), yesterday);
+    const { client, create, fetch, channels } = mockDiscord(past);
+    scheduler = startDailyScheduler(client);
+    await vi.advanceTimersByTimeAsync(0); // the startup recovery settles
+
+    fetch.mockRejectedValueOnce(new Error('temporary Discord outage')); // the midnight lifecycle throws
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(create).not.toHaveBeenCalled();
+    expect(past.send).not.toHaveBeenCalled();
+    expect(runForumCleanup).toHaveBeenCalledOnce();
+
+    fetch.mockImplementation(async () => new Map(channels)); // the retry succeeds
+    await vi.advanceTimersByTimeAsync(retryInterval);
+    expect(create).toHaveBeenCalledOnce();
+    expect(past.send).toHaveBeenCalledOnce();
+    // The midnight forum cleanup succeeded, so the retry does not repeat it.
+    expect(runForumCleanup).toHaveBeenCalledOnce();
+  });
+
+  it('retries the forum cleanup when it fails at midnight', async () => {
+    const { client } = mockDiscord();
+    vi.mocked(runForumCleanup)
+      .mockRejectedValueOnce(new Error('forum cleanup outage'))
+      .mockResolvedValue({
+        inspectedForumCount: 0, inspectedThreadCount: 0, skippedPinnedCount: 0, skippedAlreadyConfirmedCount: 0,
+        targets: [], confirmSentThreads: [], errors: [], dryRun: false, thresholdDays: 21,
+      });
+    scheduler = startDailyScheduler(client);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(runForumCleanup).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(retryInterval);
+    expect(runForumCleanup).toHaveBeenCalledTimes(2);
+    // The channel batch already succeeded: only the forum cleanup was retried.
+    expect(runForumCleanup).toHaveBeenLastCalledWith(client);
   });
 
   it('keeps a single creation when startup recovery overlaps the midnight batch', async () => {
@@ -184,7 +228,9 @@ describe('same-day daily deletion prompts', () => {
     const editReply = vi.fn();
     await handleDailyBatchRun({
       client,
+      guildId,
       memberPermissions: { has: () => true },
+      reply: vi.fn(),
       deferReply: vi.fn(),
       editReply,
     } as unknown as ChatInputCommandInteraction);

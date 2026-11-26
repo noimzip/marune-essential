@@ -13,6 +13,7 @@ import {
 } from 'discord.js';
 import { getConfig } from '../config.js';
 import { runExclusiveBatch } from '../utils/batchExecution.js';
+import { toErrorDetail } from '../utils/errorUtils.js';
 import { calculateDiffDays, formatChannelName, getJSTParts } from '../utils/dateUtils.js';
 
 export const BUTTON_IDS = {
@@ -115,7 +116,7 @@ async function deleteExpiredChannel(
 
     const reason = code === RESTJSONErrorCodes.MissingPermissions
       ? 'the bot lacks permission to verify or delete the channel'
-      : error instanceof Error ? error.message : String(error);
+      : toErrorDetail(error);
     skip(reason);
     result.errors.push(`Automatic deletion failed for #${name} (${id}): ${reason}`);
   }
@@ -190,8 +191,14 @@ async function executeDailyLifecycle(
     throw new Error(`Target category '${categoryId}' not found or is not a category channel.`);
   }
 
+  // category fetch has a GuildCategory type — permission resolution is required.
   const categoryPerms = category.permissionsFor?.(botMember);
-  if (categoryPerms && !categoryPerms.has(PermissionFlagsBits.ManageChannels)) {
+  if (!categoryPerms) {
+    throw new Error(
+      `Bot permissions in category '${category.name}' (${categoryId}) could not be resolved.`
+    );
+  }
+  if (!categoryPerms.has(PermissionFlagsBits.ManageChannels)) {
     throw new Error(
       `Bot lacks 'Manage Channels' permission in category '${category.name}' (${categoryId}).`
     );
@@ -312,7 +319,7 @@ async function executeDailyLifecycle(
         );
         result.confirmSentChannels.push(channel.name);
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = toErrorDetail(error);
         const errMsg = `Failed to check or send a confirmation message for #${channel.name}: ${reason}`;
         console.error(`[ChannelManager] ${errMsg}`, error);
         result.errors.push(errMsg);

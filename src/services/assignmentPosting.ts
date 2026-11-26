@@ -51,10 +51,17 @@ async function findBotPost(
   }
 }
 
+/** Thrown when the bot lacks ReadMessageHistory: retrying cannot succeed until an operator intervenes. */
+export class MissingHistoryPermissionError extends Error {
+  constructor() {
+    super('Read Message History is required to resume a pending assignment post.');
+  }
+}
+
 async function hasAssignmentPost(channel: TextChannel, botId: Snowflake): Promise<boolean> {
   // The API can return an empty list rather than an error when the history permission is absent.
   if (!channel.permissionsFor(botId)?.has(PermissionFlagsBits.ReadMessageHistory)) {
-    throw new Error('Read Message History is required to resume a pending assignment post.');
+    throw new MissingHistoryPermissionError();
   }
   return findBotPost(channel, botId, ASSIGNMENT_MESSAGE_HEADING);
 }
@@ -65,7 +72,12 @@ async function hasFailureNotice(channel: TextChannel, botId: Snowflake): Promise
   return findBotPost(channel, botId, ASSIGNMENT_FAILURE_HEADING).catch(() => false);
 }
 
-export function startAssignmentPosting(client: Client) {
+export interface AssignmentPoster {
+  post(date: Date, candidate?: TextChannel | null, freshlyCreated?: boolean): Promise<void>;
+  stop(): void;
+}
+
+export function startAssignmentPosting(client: Client): AssignmentPoster {
   let stopped = false;
   let retry: { day: string; timer: ReturnType<typeof setTimeout> } | undefined;
   const posting = new Map<Snowflake, Promise<void>>();
@@ -169,7 +181,11 @@ export function startAssignmentPosting(client: Client) {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '不明なエラー';
       console.error('[Scheduler] WebClass 課題一覧の投稿に失敗しました。', reason);
-      scheduleRetry(date);
+      // A missing history permission never recovers on its own; retrying every 5 minutes
+      // for the rest of the day would only spam the log, so stop after the first failure.
+      if (!(error instanceof MissingHistoryPermissionError)) {
+        scheduleRetry(date);
+      }
     }
   }
 

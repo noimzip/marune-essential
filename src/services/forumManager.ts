@@ -15,6 +15,7 @@ import {
 } from 'discord.js';
 import { getConfig, parseExcludedForumIds } from '../config.js';
 import { runExclusiveBatch } from '../utils/batchExecution.js';
+import { toErrorDetail } from '../utils/errorUtils.js';
 import { calculateElapsedDays, formatJSTDateSlash } from '../utils/dateUtils.js';
 import { withTemporaryThreadUnarchive } from './forumThreadArchive.js';
 
@@ -114,7 +115,7 @@ async function collectForumThreads(
   const errors: string[] = [];
 
   function recordFetchFailure(part: string, error: unknown): void {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = toErrorDetail(error);
     const message = `Failed to fetch ${part} in #${forum.name} (${forum.id}): ${detail}`;
     errors.push(message);
     console.error(`[ForumManager] ${message}`, error);
@@ -278,7 +279,7 @@ async function retryConfirmationArchive(
   try {
     await current.setArchived(true, '削除確認メッセージ送信後の自動クローズ（再試行）');
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = toErrorDetail(error);
     throw new Error(`Failed to retry archive after confirmation: ${detail}`, { cause: error });
   }
   return true;
@@ -394,7 +395,7 @@ export async function runForumCleanupForGuild(
         activeByParent.set(thread.parentId, list);
       }
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = toErrorDetail(error);
       result.errors.push(`Failed to fetch active threads in guild ${guild.id}: ${detail}`);
       console.error('[ForumManager] Failed to fetch active threads. Continuing with archived threads:', error);
     }
@@ -477,7 +478,7 @@ export async function runForumCleanupForGuild(
         result.confirmSentThreads.push(target);
         if (archiveFailure) {
           const { error } = archiveFailure;
-          const detail = error instanceof Error ? error.message : String(error);
+          const detail = toErrorDetail(error);
           result.errors.push(
             `Failed to archive thread #${thread.name} (${thread.id}) in #${forum.name} (${forum.id}) after confirmation: ${detail}`
           );
@@ -488,7 +489,7 @@ export async function runForumCleanupForGuild(
 
         await sleep(actionDelayMs);
       } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = toErrorDetail(error);
         const errMsg = `Failed to process thread #${thread.name} (${thread.id}) in #${forum.name} (${forum.id}): ${detail}`;
         console.error(`[ForumManager] ${errMsg}`, error);
         result.errors.push(errMsg);

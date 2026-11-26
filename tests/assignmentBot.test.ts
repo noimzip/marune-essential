@@ -1,6 +1,7 @@
-import { ChannelType, Collection, MessageFlags, type Client, type Interaction, type MessageCreateOptions } from 'discord.js';
+import { ChannelType, Collection, MessageFlags, type ChatInputCommandInteraction, type Client, type Interaction, type MessageCreateOptions } from 'discord.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setConfig, configSchema } from '../src/config.js';
+import { handleDailyBatchRun } from '../src/commands/dailyBatchRun.js';
 import { handleInteraction } from '../src/handlers/interactionHandler.js';
 import { startDailyScheduler } from '../src/scheduler.js';
 import { ASSIGNMENT_FAILURE_HEADING, formatAssignmentMessage } from '../src/services/assignmentMessages.js';
@@ -61,7 +62,7 @@ function mockDiscord(existingToday = false, existingTopic: string | null = null,
   };
   today.fetch.mockResolvedValue(today);
   const channels = new Map<string, object>([
-    ['category', { type: ChannelType.GuildCategory }],
+    ['category', { type: ChannelType.GuildCategory, permissionsFor: () => ({ has: () => true }) }],
     ['past', {
       type: ChannelType.GuildText, parentId: 'category', name: '使い捨て会話_11月18日', send: pastSend,
       topic: pastPending ? 'WebClass 課題一覧（2026/11/18・投稿待ち）' : null,
@@ -343,6 +344,73 @@ describe('WebClass assignments on Discord', () => {
       expect(runForumCleanup).not.toHaveBeenCalled();
     } finally {
       job.stop();
+    }
+  });
+
+  it('runs the daily batch via /daily-batch-run with the assignment topic and posts the list', async () => {
+    vi.setSystemTime(midnight);
+    const { client, create, today, todaySend, pastSend } = mockDiscord();
+    await handleDailyBatchRun({
+      client,
+      guildId: 'guild',
+      memberPermissions: { has: () => true },
+      reply: vi.fn(),
+      deferReply: vi.fn(),
+      editReply: vi.fn(),
+    } as unknown as ChatInputCommandInteraction);
+
+    // The manual run reuses the scheduler's invocation shape: pending topic on creation…
+    expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ topic: pendingTopic }));
+    // …the past-channel confirmation pass runs…
+    expect(pastSend).toHaveBeenCalledOnce();
+    // …and the WebClass assignment list is posted to the recovered channel.
+    expect(getUpcomingAssignments).toHaveBeenCalledExactlyOnceWith(midnight, true);
+    expect(todaySend).toHaveBeenCalledTimes(2);
+    expect(today.topic).toBe(publishedTopic);
+  });
+
+  it('rejects /daily-batch-run outside the configured guild', async () => {
+    vi.setSystemTime(midnight);
+    const { client, create } = mockDiscord();
+    const reply = vi.fn();
+    await handleDailyBatchRun({
+      client,
+      guildId: 'other-guild',
+      memberPermissions: { has: () => true },
+      reply,
+      deferReply: vi.fn(),
+      editReply: vi.fn(),
+    } as unknown as ChatInputCommandInteraction);
+
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('このサーバーでは定期バッチを実行できません'),
+      flags: [MessageFlags.Ephemeral],
+    }));
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('stops retrying the assignment post for the day when history permission is missing', async () => {
+    vi.setSystemTime(new Date(midnight.getTime() + 1));
+    const { client, today, todaySend, canReadHistory } = mockDiscord(true, pendingTopic);
+    canReadHistory.mockReturnValue(false);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const job = startDailyScheduler(client);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      // The pending-channel startup path refuses to post without ReadMessageHistory,
+      // and the missing permission is permanent, so no 5-minute retry is scheduled.
+      expect(todaySend).not.toHaveBeenCalled();
+      expect(today.topic).toBe(pendingTopic);
+      expect(errorLog).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(6 * WEBCLASS_RETRY_INTERVAL_MS);
+      expect(todaySend).not.toHaveBeenCalled();
+      expect(today.topic).toBe(pendingTopic);
+      // No further failure logs: the retry loop is not re-firing every 5 minutes.
+      expect(errorLog).toHaveBeenCalledOnce();
+    } finally {
+      job.stop();
+      errorLog.mockRestore();
     }
   });
 

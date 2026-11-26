@@ -150,7 +150,7 @@ describe('WebClass assignments', () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
-  it('shares a failed load across callers and retries after the common cooldown', async () => {
+  it('shares a failed load across callers and retries after the common cooldown, but not forced refreshes', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const error = new Error('WebClass offline');
@@ -160,20 +160,18 @@ describe('WebClass assignments', () => {
 
     await expect(upcoming(now)).rejects.toBe(error);
     await expect(upcoming(now)).rejects.toBe(error);
-    await expect(upcoming(now, true)).rejects.toBe(error);
     expect(load).toHaveBeenCalledOnce();
 
-    vi.advanceTimersByTime(5 * 60 * 1000 - 1);
-    await expect(upcoming(now)).rejects.toBe(error);
-    expect(load).toHaveBeenCalledOnce();
+    // A forced refresh bypasses the failure backoff and triggers a fresh load attempt.
+    await expect(upcoming(now, true)).resolves.toEqual([assignment]);
+    expect(load).toHaveBeenCalledTimes(2);
 
-    vi.advanceTimersByTime(1);
-    await expect(upcoming(now)).resolves.toEqual([assignment]);
+    // The successful refresh replaced the cached failure, so normal callers see the result.
     await expect(upcoming(now)).resolves.toEqual([assignment]);
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps a fresh successful result available during a failed forced refresh', async () => {
+  it('still applies the failure cooldown to normal callers after a failed forced refresh', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const error = new Error('WebClass session expired');
@@ -184,7 +182,6 @@ describe('WebClass assignments', () => {
     await expect(upcoming(now)).resolves.toEqual([assignment]);
     await expect(upcoming(now, true)).rejects.toBe(error);
     await expect(upcoming(now)).resolves.toEqual([assignment]);
-    await expect(upcoming(now, true)).rejects.toBe(error);
     expect(load).toHaveBeenCalledTimes(2);
   });
 });

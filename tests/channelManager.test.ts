@@ -85,6 +85,40 @@ describe('channelManager (runLifecycleForGuild)', () => {
     );
   });
 
+  it('throws error if category permissions cannot be resolved (permissionsFor returns null)', async () => {
+    const mockGuild: any = {
+      name: 'Test Guild',
+      id: 'guild-1',
+      members: {
+        me: {
+          id: 'bot',
+          permissions: {
+            has: vi.fn().mockReturnValue(true),
+          },
+        },
+      },
+      channels: {
+        fetch: vi.fn().mockResolvedValue(
+          new Map([
+            [
+              categoryId,
+              {
+                id: categoryId,
+                name: 'テキストチャンネル',
+                type: ChannelType.GuildCategory,
+                permissionsFor: vi.fn().mockReturnValue(null),
+              },
+            ],
+          ])
+        ),
+      },
+    };
+
+    await expect(runLifecycleForGuild(mockGuild, categoryId, refDate)).rejects.toThrow(
+      /could not be resolved/
+    );
+  });
+
   it('creates today channel, sends confirm to 1-6 day channels, and deletes 7+ day channels', async () => {
     const mockSend = vi.fn().mockResolvedValue({});
     const mockDelete = vi.fn().mockResolvedValue({});
@@ -96,6 +130,7 @@ describe('channelManager (runLifecycleForGuild)', () => {
     const categoryChannel = {
       id: categoryId,
       type: ChannelType.GuildCategory,
+      permissionsFor: () => ({ has: () => true }),
     };
 
     const pastChannel1Day = {
@@ -235,7 +270,7 @@ describe('channelManager (runLifecycleForGuild)', () => {
     const unchanged = oldChannel('unchanged');
     const candidates = [moved, renamed, repurposed, missing, alreadyDeleted, failed, forbidden, unchanged];
     const snapshot = new Map<string, object>([
-      [categoryId, { type: ChannelType.GuildCategory }],
+      [categoryId, { type: ChannelType.GuildCategory, permissionsFor: () => ({ has: () => true }) }],
       ...candidates.map((channel): [string, object] => [channel.id, channel]),
     ]);
     const refreshed = new Map<string, object>();
@@ -311,7 +346,7 @@ describe('channelManager (runLifecycleForGuild)', () => {
         members: { me: { id: 'bot', permissions: { has: () => true } } },
         channels: {
           fetch: vi.fn().mockResolvedValue(new Map<string, object>([
-            [categoryId, { type: ChannelType.GuildCategory }],
+            [categoryId, { type: ChannelType.GuildCategory, permissionsFor: () => ({ has: () => true }) }],
             [channel.id, channel],
           ])),
           create: vi.fn().mockResolvedValue({ send: vi.fn() }),
@@ -377,6 +412,7 @@ describe('channelManager (runLifecycleForGuild)', () => {
     const categoryChannel = {
       id: categoryId,
       type: ChannelType.GuildCategory,
+      permissionsFor: () => ({ has: () => true }),
     };
 
     const todayChannel = {
@@ -440,7 +476,7 @@ describe('channelManager (runLifecycleForGuild)', () => {
         channels: {
           fetch: vi.fn(async (id?: string) => id ? channels.find((channel) => channel.id === id) ?? null
             : new Map<string, object>([
-              [categoryId, { id: categoryId, type: ChannelType.GuildCategory }],
+              [categoryId, { id: categoryId, type: ChannelType.GuildCategory, permissionsFor: () => ({ has: () => true }) }],
               ...channels.map((channel): [string, object] => [channel.id, channel]),
             ])),
           create: vi.fn().mockResolvedValue(createdChannel),
