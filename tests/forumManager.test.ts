@@ -70,7 +70,7 @@ describe('forumManager (runForumCleanupForGuild)', () => {
       parentId: 'forum-1',
       archived: false,
       createdAt: daysAgo(30),
-      flags: { has: (f: number) => false },
+      flags: { has: (_f: number) => false },
       messages: {
         fetch: vi.fn().mockResolvedValue(
           createMockCollection([
