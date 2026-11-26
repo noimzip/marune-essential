@@ -130,6 +130,7 @@ describe('interactionHandler', () => {
         isChatInputCommand: () => true,
         isButton: () => false,
         commandName: 'daily-batch-run',
+        guildId,
         memberPermissions: {
           has: (perm: bigint) => perm === PermissionFlagsBits.ManageChannels,
         },
