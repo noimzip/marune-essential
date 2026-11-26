@@ -107,7 +107,7 @@ describe('interactionHandler', () => {
       expect(mockInteraction.reply).toHaveBeenCalledWith(
         expect.objectContaining({
           content: expect.stringContaining('「チャンネルの管理」権限が必要です'),
-          ephemeral: true,
+          flags: [MessageFlags.Ephemeral],
         })
       );
     });
@@ -140,7 +140,7 @@ describe('interactionHandler', () => {
 
       await handleInteraction(mockInteraction);
 
-      expect(mockInteraction.deferReply).toHaveBeenCalledWith({ ephemeral: true });
+      expect(mockInteraction.deferReply).toHaveBeenCalledWith({ flags: [MessageFlags.Ephemeral] });
       expect(mockInteraction.editReply).toHaveBeenCalledWith(
         expect.objectContaining({
           content: expect.stringContaining('定期バッチの即時実行が完了しました'),
@@ -166,7 +166,7 @@ describe('interactionHandler', () => {
       expect(mockInteraction.reply).toHaveBeenCalledWith(
         expect.objectContaining({
           content: expect.stringContaining('「チャンネルの管理」権限が必要です'),
-          ephemeral: true,
+          flags: [MessageFlags.Ephemeral],
         })
       );
     });
@@ -354,7 +354,7 @@ describe('interactionHandler', () => {
       expect(mockInteraction.reply).toHaveBeenCalledWith(
         expect.objectContaining({
           content: expect.stringContaining('「チャンネルの管理」権限が必要です'),
-          ephemeral: true,
+          flags: [MessageFlags.Ephemeral],
         })
       );
     });

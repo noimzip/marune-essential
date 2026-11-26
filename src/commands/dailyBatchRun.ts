@@ -1,5 +1,6 @@
 import {
   ChatInputCommandInteraction,
+  MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from 'discord.js';
@@ -18,12 +19,12 @@ export async function handleDailyBatchRun(
   if (!memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
     await interaction.reply({
       content: '❌ このコマンドを実行するには「チャンネルの管理」権限が必要です。',
-      ephemeral: true,
+      flags: [MessageFlags.Ephemeral],
     });
     return;
   }
 
-  await interaction.deferReply({ ephemeral: true });
+  await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
   let result: LifecycleResult;
   try {
