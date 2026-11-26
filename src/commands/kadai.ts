@@ -24,17 +24,23 @@ export async function handleKadai(interaction: ChatInputCommandInteraction): Pro
     return;
   }
 
+  // Reserve the cooldown first so concurrent requests are still deduped, but
+  // refund it when anything fails: a failed request must not consume the
+  // user's 15-minute window.
   nextAllowedAt.set(interaction.user.id, now + COOLDOWN_MS);
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-  let assignments;
+  let deferred = false;
   try {
-    assignments = await getUpcomingAssignments(new Date(now));
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    deferred = true;
+    const assignments = await getUpcomingAssignments(new Date(now));
+    await interaction.editReply(formatAssignmentMessage(assignments));
   } catch (error) {
-    await interaction.editReply({
-      content: error instanceof WebClassError ? error.message : 'WebClass の課題取得に失敗しました。',
-    });
-    return;
+    nextAllowedAt.delete(interaction.user.id);
+    if (deferred) {
+      await interaction.editReply({
+        content: error instanceof WebClassError ? error.message : 'WebClass の課題取得に失敗しました。',
+      });
+    }
   }
-  await interaction.editReply(formatAssignmentMessage(assignments));
 }

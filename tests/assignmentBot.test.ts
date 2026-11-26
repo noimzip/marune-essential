@@ -395,6 +395,24 @@ describe('WebClass assignments on Discord', () => {
     expect(getUpcomingAssignments).toHaveBeenCalledTimes(3);
   });
 
+  it('refunds the 15-minute cooldown when fetching assignments fails', async () => {
+    vi.mocked(getUpcomingAssignments).mockRejectedValueOnce(new WebClassError('login failed'));
+    const failed = mockInteraction('student-c');
+    await failed.run();
+
+    expect(failed.interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining('login failed') })
+    );
+
+    await vi.advanceTimersByTimeAsync(1);
+    vi.mocked(getUpcomingAssignments).mockResolvedValue(assignments);
+    const retry = mockInteraction('student-c');
+    await retry.run();
+    expect(retry.interaction.editReply).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.stringContaining(`${firstRow}\n${secondRow}`) })
+    );
+  });
+
   it('keeps all rows when the list exceeds Discord’s message limit', () => {
     const longList = Array.from({ length: 200 }, () => assignments[0]);
     const message = formatAssignmentMessage(longList);
