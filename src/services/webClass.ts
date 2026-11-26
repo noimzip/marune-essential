@@ -156,7 +156,7 @@ export function createAssignmentService(load = loadAssignments) {
     if (!loading && !refresh && cache && cache.expiresAt > Date.now()) {
       assignments = cache.assignments;
     } else {
-      if (failure && failure.retryAt > Date.now()) {
+      if (!refresh && failure && failure.retryAt > Date.now()) {
         throw failure.error;
       }
       loading ??= Promise.resolve()
