@@ -34,7 +34,14 @@ export function getGuildCommandDefinitions(config: Config) {
 
 export async function dispatchSlashCommand(interaction: ChatInputCommandInteraction): Promise<void> {
   const command = commands.find(({ definition }) => definition.name === interaction.commandName);
-  if (!command) return;
+  if (!command) {
+    console.warn(`[CommandRegistry] Unknown command dispatched: /${interaction.commandName}`);
+    await interaction.reply({
+      content: `⚠️ /${interaction.commandName} は現在このサーバーで利用できません。コマンド一覧が更新されている可能性があります。`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
 
   if (command.enabled && !command.enabled(getConfig())) {
     await interaction.reply({

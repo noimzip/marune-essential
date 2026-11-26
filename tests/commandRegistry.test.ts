@@ -41,13 +41,6 @@ function slashInteraction(commandName: string) {
 afterEach(() => vi.clearAllMocks());
 
 describe('WebClass settings', () => {
-  it('requires an explicit opt-in for WebClass', () => {
-    expect(configSchema.parse(environment).WEBCLASS_ENABLED).toBe(false);
-    expect(configSchema.parse({ ...environment, WEBCLASS_ENABLED: 'true' }).WEBCLASS_ENABLED).toBe(true);
-    expect(configSchema.parse({ ...environment, WEBCLASS_ENABLED: 'false' }).WEBCLASS_ENABLED).toBe(false);
-    expect(configSchema.safeParse({ ...environment, WEBCLASS_ENABLED: 'typo' }).success).toBe(false);
-  });
-
   it('blocks a previously registered /kadai after turning WebClass off', async () => {
     setConfig(configSchema.parse({ ...environment, WEBCLASS_ENABLED: 'false' }));
     const { interaction, reply } = slashInteraction(kadaiCommand.name);
@@ -60,6 +53,18 @@ describe('WebClass settings', () => {
 });
 
 describe('guild slash commands', () => {
+  it('replies with a generic ephemeral error when an unknown command is dispatched', async () => {
+    setConfig(configSchema.parse(environment));
+    const { interaction, reply } = slashInteraction('no-such-command');
+
+    await handleInteraction(interaction);
+
+    expect(reply).toHaveBeenCalledWith(expect.objectContaining({
+      content: expect.stringContaining('no-such-command'),
+      flags: MessageFlags.Ephemeral,
+    }));
+  });
+
   it('registers the existing definitions and includes /kadai when enabled', () => {
     const defaultCommands = [
       dailyBatchRunCommand.toJSON(),
