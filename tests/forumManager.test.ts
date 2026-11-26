@@ -808,3 +808,132 @@ describe('runForumCleanup', () => {
     }
   });
 });
+
+describe('forumManager (thread message pagination)', () => {
+  const refDate = new Date('2026-11-21T15:00:00Z');
+
+  function paginatedThread(pages: Array<Map<string, object>>) {
+    return {
+      id: 'paginated-thread',
+      name: 'deep-history-topic',
+      parentId: 'forum-1',
+      archived: false,
+      createdAt: new Date('2025-01-01T00:00:00Z'),
+      flags: { has: () => false },
+      messages: { fetch: vi.fn(async () => pages.shift() ?? new Map()) },
+      setArchived: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn().mockResolvedValue({}),
+    };
+  }
+
+  function guildWith(thread: object, fetchActiveThreads?: object) {
+    const forum = {
+      id: 'forum-1',
+      name: 'forum-1',
+      type: ChannelType.GuildForum,
+      permissionsFor: vi.fn().mockReturnValue({ has: () => true }),
+      threads: { fetchArchived: vi.fn().mockResolvedValue({ threads: new Map(), hasMore: false }) },
+    };
+    return {
+      members: { me: { id: 'bot-1' } },
+      channels: {
+        fetch: vi.fn().mockResolvedValue(new Map([[forum.id, forum]])),
+        fetchActiveThreads: fetchActiveThreads ?? vi.fn().mockResolvedValue({
+          threads: new Map([[thread.id, thread]]),
+        }),
+      },
+    } as unknown as Parameters<typeof runForumCleanupForGuild>[0];
+  }
+
+  function msg(id: string, createdAt: Date, bot = false, content = '人間の投稿') {
+    return {
+      id,
+      createdAt,
+      createdTimestamp: createdAt.getTime(),
+      author: { id: bot ? 'bot-1' : 'human-1', bot },
+      content,
+      components: [],
+    };
+  }
+
+  it('pages backwards until a human post is found and uses its date as the last activity', async () => {
+    const oldHumanPost = msg('m-old', new Date('2026-10-20T00:00:00Z'));
+    // Page 1: 2 bot confirmations then 18 older bot messages = 20 (full page).
+    // Page 2: 20 bot confirmations (full page). Page 3 finds the human post.
+    const thread = paginatedThread([
+      new Map([
+        ['m20', msg('m20', new Date('2026-11-01T00:00:00Z'), true, FORUM_CONFIRM_MARKER)],
+        ...Array.from({ length: 19 }, (_, i) => {
+          const id = `m${String(19 - i)}`;
+          return [id, msg(id, new Date('2026-10-30T00:00:00Z'), true, FORUM_CONFIRM_MARKER)];
+        }),
+      ]),
+      new Map(Array.from({ length: 20 }, (_, i) => {
+        const id = `m${String(-1 - i)}`;
+        return [id, msg(id, new Date('2026-10-25T00:00:00Z'), true, FORUM_CONFIRM_MARKER)];
+      })),
+      new Map([['m-old', oldHumanPost]]),
+    ]);
+    const guild = guildWith(thread);
+
+    const result = await runForumCleanupForGuild(guild, {
+      referenceDate: refDate,
+      actionDelayMs: 0,
+    });
+
+    expect(thread.messages.fetch).toHaveBeenCalledTimes(3);
+    expect(thread.messages.fetch).toHaveBeenNthCalledWith(2, { limit: 20, before: 'm1' });
+    expect(thread.messages.fetch).toHaveBeenNthCalledWith(3, { limit: 20, before: 'm-20' });
+    expect(result.targets[0].lastPostDate).toBe(oldHumanPost.createdAt);
+    expect(result.targets[0].elapsedDays).toBe(33); // 2026-10-20 -> 2026-11-22 JST
+  });
+
+  it('stops after the third page and falls back to the thread creation date', async () => {
+    const thread = paginatedThread([
+      new Map(Array.from({ length: 20 }, (_, i) => {
+        const id = `p1-${19 - i}`;
+        return [id, msg(id, new Date('2026-10-15T00:00:00Z'), true, FORUM_CONFIRM_MARKER)];
+      })),
+      new Map(Array.from({ length: 20 }, (_, i) => {
+        const id = `p2-${19 - i}`;
+        return [id, msg(id, new Date('2026-10-14T00:00:00Z'), true, FORUM_CONFIRM_MARKER)];
+      })),
+      new Map(Array.from({ length: 20 }, (_, i) => {
+        const id = `p3-${19 - i}`;
+        return [id, msg(id, new Date('2026-10-13T00:00:00Z'), true, FORUM_CONFIRM_MARKER)];
+      })),
+    ]);
+    const guild = guildWith(thread);
+
+    const result = await runForumCleanupForGuild(guild, { referenceDate: refDate, actionDelayMs: 0 });
+
+    expect(thread.messages.fetch).toHaveBeenCalledTimes(3);
+    expect(result.targets[0].lastPostDate).toBe(thread.createdAt);
+  });
+
+  it('falls back to the per-forum fetchActive listing when the guild-wide listing is unavailable', async () => {
+    const thread = paginatedThread([new Map([['m1', msg('m1', new Date('2026-10-20T00:00:00Z'))]])]);
+    const forum = {
+      id: 'forum-1',
+      name: 'forum-1',
+      type: ChannelType.GuildForum,
+      permissionsFor: vi.fn().mockReturnValue({ has: () => true }),
+      threads: {
+        fetchActive: vi.fn().mockResolvedValue({ threads: new Map([[thread.id, thread]]) }),
+        fetchArchived: vi.fn().mockResolvedValue({ threads: new Map(), hasMore: false }),
+      },
+    };
+    const guild = {
+      members: { me: { id: 'bot-1' } },
+      channels: {
+        fetch: vi.fn().mockResolvedValue(new Map([[forum.id, forum]])),
+        // guild.channels.fetchActiveThreads is absent on this guild mock.
+      },
+    } as unknown as Parameters<typeof runForumCleanupForGuild>[0];
+
+    const result = await runForumCleanupForGuild(guild, { referenceDate: refDate, actionDelayMs: 0 });
+
+    expect(forum.threads.fetchActive).toHaveBeenCalledOnce();
+    expect(result.targets.map(({ threadId }) => threadId)).toEqual([thread.id]);
+  });
+});

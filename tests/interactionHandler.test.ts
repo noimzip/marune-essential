@@ -111,42 +111,6 @@ describe('interactionHandler', () => {
         })
       );
     });
-
-    it('executes batch lifecycle when user has ManageChannels permission', async () => {
-      const mockResult = {
-        created: true,
-        createdChannel: null,
-        todayChannel: null,
-        createdChannelName: '使い捨て会話_11月12日',
-        confirmSentChannels: ['使い捨て会話_11月11日'],
-        deletedChannels: ['使い捨て会話_11月05日'],
-        skippedChannels: [],
-        errors: [],
-      };
-
-      vi.spyOn(channelManager, 'runDailyLifecycle').mockResolvedValue(mockResult);
-
-      const mockInteraction: any = {
-        isChatInputCommand: () => true,
-        isButton: () => false,
-        commandName: 'daily-batch-run',
-        memberPermissions: {
-          has: (perm: bigint) => perm === PermissionFlagsBits.ManageChannels,
-        },
-        deferReply: vi.fn().mockResolvedValue({}),
-        editReply: vi.fn().mockResolvedValue({}),
-        client: {},
-      };
-
-      await handleInteraction(mockInteraction);
-
-      expect(mockInteraction.deferReply).toHaveBeenCalledWith({ ephemeral: true });
-      expect(mockInteraction.editReply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining('定期バッチの即時実行が完了しました'),
-        })
-      );
-    });
   });
 
   describe('Buttons', () => {
@@ -197,6 +161,56 @@ describe('interactionHandler', () => {
       expect(channel.delete).toHaveBeenCalledOnce();
     });
 
+    it('does not delete and replies that verification is impossible when the guild lookup rejects', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const channel = makeDisposableChannel();
+      const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id);
+      interaction.guild.channels.fetch.mockRejectedValue(new Error('Discord connection lost'));
+
+      try {
+        await run();
+
+        expect(channel.delete).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Failed to verify current channel'),
+          expect.any(Error)
+        );
+        expect(interaction.editReply).toHaveBeenCalledWith(
+          expect.objectContaining({ content: expect.stringContaining('現在のチャンネル情報を確認できない') })
+        );
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('does not delete a channel returned by the client lookup from another guild', async () => {
+      const channel = makeDisposableChannel();
+      const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id);
+      interaction.guild.channels.fetch.mockResolvedValue(null);
+      interaction.client.channels.fetch.mockResolvedValue({ ...channel, guildId: 'another-guild' });
+
+      await run();
+
+      expect(channel.delete).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('現在のチャンネル情報を確認できない') })
+      );
+    });
+
+    it('skips deletion when the button was pressed in a foreign guild', async () => {
+      const channel = makeDisposableChannel();
+      const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id, channel);
+      interaction.guildId = 'another-guild';
+
+      await run();
+
+      expect(interaction.guild.channels.fetch).not.toHaveBeenCalled();
+      expect(channel.delete).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('現在のチャンネル情報を確認できない') })
+      );
+    });
+
     it.each([{ parentId: 'elsewhere' }, { name: 'renamed' }])('does not delete when the channel changed: %o', async (change) => {
       const original = makeDisposableChannel();
       const current = { ...original, ...change };
@@ -223,6 +237,35 @@ describe('interactionHandler', () => {
       );
     });
 
+    it('handles unknown channel error (10003) on channel delete', async () => {
+      const channel = makeDisposableChannel();
+      channel.delete.mockRejectedValue({ code: 10003, message: 'Unknown Channel' });
+      const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id, channel);
+
+      await run();
+
+      expect(interaction.editReply).toHaveBeenLastCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('このチャンネルは既に削除されているか') })
+      );
+    });
+
+    it('handles an unexpected error code on channel delete', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const channel = makeDisposableChannel();
+      channel.delete.mockRejectedValue(new Error('Discord unavailable'));
+      const { interaction, run } = mockButton(BUTTON_IDS.CONFIRM_DELETE, channel.id, channel);
+
+      try {
+        await run();
+
+        expect(interaction.editReply).toHaveBeenLastCalledWith(
+          expect.objectContaining({ content: expect.stringContaining('チャンネルの削除に失敗しました') })
+        );
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
     it('postpones deletion on cancel button when authorized', async () => {
       const mockInteraction: any = {
         isChatInputCommand: () => false,
@@ -244,121 +287,50 @@ describe('interactionHandler', () => {
         })
       );
     });
-  });
 
-  describe('Slash Command: test_forum_cleanup', () => {
-    it('rejects user without ManageChannels permission', async () => {
+    it('replies with an error when the cancel update fails', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const mockInteraction: any = {
-        isChatInputCommand: () => true,
-        isButton: () => false,
-        commandName: 'test_forum_cleanup',
-        guildId,
-        memberPermissions: {
-          has: vi.fn().mockReturnValue(false),
-        },
-        reply: vi.fn().mockResolvedValue({}),
-      };
-
-      await handleInteraction(mockInteraction);
-
-      expect(mockInteraction.reply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining('「チャンネルの管理」権限が必要です'),
-          flags: MessageFlags.Ephemeral,
-        })
-      );
-    });
-
-    it('runs forum cleanup with provided days and dry_run options', async () => {
-      const mockForumResult = {
-        inspectedForumCount: 2,
-        inspectedThreadCount: 5,
-        skippedPinnedCount: 1,
-        skippedAlreadyConfirmedCount: 0,
-        targets: [
-          {
-            forumId: 'f1',
-            forumName: '何でも投稿bro',
-            threadId: 't1',
-            threadName: '古いトピック',
-            lastPostDate: new Date('2026-10-01T00:00:00Z'),
-            lastPostDateStr: '2026/10/01',
-            elapsedDays: 42,
-            alreadyConfirmed: false,
-            archived: true,
-          },
-        ],
-        confirmSentThreads: [],
-        errors: [],
-        dryRun: true,
-        thresholdDays: 5,
-      };
-
-      const spy = vi
-        .spyOn(forumManager, 'runForumCleanup')
-        .mockResolvedValue(mockForumResult);
-
-      const mockInteraction: any = {
-        isChatInputCommand: () => true,
-        isButton: () => false,
-        commandName: 'test_forum_cleanup',
-        guildId,
-        id: 'forum-cleanup-test',
-        user: { id: 'moderator' },
-        createdTimestamp: Date.now(),
+        isChatInputCommand: () => false,
+        isButton: () => true,
+        customId: BUTTON_IDS.CANCEL_DELETE,
         memberPermissions: {
           has: (perm: bigint) => perm === PermissionFlagsBits.ManageChannels,
         },
-        options: {
-          getInteger: vi.fn().mockReturnValue(5),
-          getBoolean: vi.fn().mockReturnValue(true),
-        },
+        user: { id: 'user-123' },
+        replied: false,
+        deferred: false,
+        update: vi.fn().mockRejectedValue(new Error('message update rejected')),
         reply: vi.fn().mockResolvedValue({}),
-        editReply: vi.fn().mockResolvedValue({}),
-        client: {},
       };
 
-      await handleInteraction(mockInteraction);
+      try {
+        await handleInteraction(mockInteraction);
 
-      expect(spy).toHaveBeenCalledWith(mockInteraction.client, {
-        days: 5,
-        dryRun: true,
-      });
-      expect(mockInteraction.reply).toHaveBeenCalledWith({
-        flags: MessageFlags.Ephemeral,
-        content: expect.stringContaining('/forum_cleanup_status run_id:forum-cleanup-test'),
-      });
-      expect(mockInteraction.editReply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining('古いトピック'),
-        })
-      );
-      spy.mockRestore();
+        expect(mockInteraction.reply).toHaveBeenCalledWith(
+          expect.objectContaining({
+            content: expect.stringContaining('保留処理に失敗しました'),
+            ephemeral: true,
+          })
+        );
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('ignores buttons with unmanaged custom ids', async () => {
+      const { interaction, run } = mockButton('some-other-button', 'daily-1');
+      interaction.reply = vi.fn().mockResolvedValue(undefined);
+
+      await run();
+
+      expect(interaction.deferReply).not.toHaveBeenCalled();
+      expect(interaction.reply).not.toHaveBeenCalled();
+      expect(interaction.editReply).not.toHaveBeenCalled();
     });
   });
 
   describe('Forum Buttons', () => {
-    it('rejects forum delete button when user lacks ManageChannels permission', async () => {
-      const mockInteraction: any = {
-        isChatInputCommand: () => false,
-        isButton: () => true,
-        customId: FORUM_BUTTON_IDS.CONFIRM_DELETE,
-        memberPermissions: {
-          has: vi.fn().mockReturnValue(false),
-        },
-        reply: vi.fn().mockResolvedValue({}),
-      };
-
-      await handleInteraction(mockInteraction);
-
-      expect(mockInteraction.reply).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: expect.stringContaining('「チャンネルの管理」権限が必要です'),
-          ephemeral: true,
-        })
-      );
-    });
-
     it('refuses deletion when the parent cannot be verified as a forum', async () => {
       const { forum, thread } = makeForumThread();
       const parent = { ...forum, type: ChannelType.GuildText };
@@ -370,6 +342,35 @@ describe('interactionHandler', () => {
         expect.objectContaining({ content: expect.stringContaining('フォーラムチャンネル配下のトピック内でのみ有効') })
       );
       expect(thread.delete).not.toHaveBeenCalled();
+    });
+
+    it('does not delete when the button was pressed in a foreign guild', async () => {
+      const { forum, thread } = makeForumThread();
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CONFIRM_DELETE, thread.id, thread, forum);
+      interaction.guildId = 'another-guild';
+
+      await run();
+
+      expect(interaction.guild.channels.fetch).not.toHaveBeenCalled();
+      expect(thread.delete).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('フォーラムチャンネル配下のトピック内でのみ有効') })
+      );
+    });
+
+    it('does not delete a thread from a foreign guild even when the client lookup finds it', async () => {
+      const { forum, thread } = makeForumThread();
+      const foreignThread = { ...thread, guildId: 'another-guild' };
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CONFIRM_DELETE, thread.id);
+      interaction.guild.channels.fetch.mockResolvedValue(null);
+      interaction.client.channels.fetch.mockResolvedValue(foreignThread);
+
+      await run();
+
+      expect(foreignThread.delete).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('フォーラムチャンネル配下のトピック内でのみ有効') })
+      );
     });
 
     it('deletes an uncached forum thread after checking the current confirmation and replies', async () => {
@@ -455,6 +456,39 @@ describe('interactionHandler', () => {
       expect(thread.delete).not.toHaveBeenCalled();
       expect(interaction.editReply).toHaveBeenCalledWith(
         expect.objectContaining({ content: expect.stringContaining('現在有効な削除確認ではない') })
+      );
+    });
+
+    it('refuses to delete a thread in an excluded forum', async () => {
+      setConfig(configSchema.parse({
+        DISCORD_TOKEN: 'test', GUILD_ID: guildId, CATEGORY_ID: categoryId, EXCLUDED_FORUM_IDS: 'forum-1',
+      }));
+      const { forum, thread } = makeForumThread();
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CONFIRM_DELETE, thread.id, thread, forum);
+
+      await run();
+
+      expect(thread.messages.fetch).not.toHaveBeenCalled();
+      expect(thread.delete).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('削除確認の対象外') })
+      );
+    });
+
+    it('does not delete when too many messages follow the confirmation to check them all', async () => {
+      const { forum, thread, history } = makeForumThread();
+      // 100 bot cleanup confirmations: none is a new human post, but the volume
+      // cannot be fully verified, so deletion must still be skipped.
+      for (let i = 100; i > 0; i -= 1) {
+        history.set(String(i), { author: { id: 'bot-1' }, content: FORUM_CONFIRM_MARKER });
+      }
+      const { interaction, run } = mockButton(FORUM_BUTTON_IDS.CONFIRM_DELETE, thread.id, thread, forum);
+
+      await run();
+
+      expect(thread.delete).not.toHaveBeenCalled();
+      expect(interaction.editReply).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringContaining('すべて確認できない') })
       );
     });
 

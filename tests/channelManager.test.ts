@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ChannelType, Collection, MessageFlags, PermissionFlagsBits, type Guild, type MessageCreateOptions } from 'discord.js';
-import { runLifecycleForGuild, BUTTON_IDS } from '../src/services/channelManager.js';
+import { ChannelType, Collection, MessageFlags, PermissionFlagsBits, type Client, type Guild, type MessageCreateOptions } from 'discord.js';
+import { configSchema, setConfig } from '../src/config.js';
+import { runDailyLifecycle, runLifecycleForGuild, BUTTON_IDS } from '../src/services/channelManager.js';
 
 const emptyHistory = () => ({
   permissionsFor: () => ({ has: (perm: bigint) => perm === PermissionFlagsBits.ReadMessageHistory }),
@@ -501,5 +502,89 @@ describe('channelManager (runLifecycleForGuild)', () => {
       expect(channel.send).not.toHaveBeenCalled();
       expect(channel.delete).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('channelManager (deletion history pagination)', () => {
+  const categoryId = 'cat-pagination';
+  const refDate = new Date('2026-11-12T03:00:00Z'); // 2026-11-12 12:00 JST
+
+  function makePaginationGuild(readHistory: ReturnType<typeof vi.fn>, canReadHistory = vi.fn(() => true)) {
+    const channel = {
+      id: 'past',
+      name: '使い捨て会話_11月11日',
+      parentId: categoryId,
+      type: ChannelType.GuildText,
+      createdAt: new Date('2026-11-11T00:00:00+09:00'),
+      permissionsFor: () => ({ has: canReadHistory }),
+      messages: { fetch: readHistory },
+      send: vi.fn().mockResolvedValue({}),
+    };
+    const guild = {
+      id: 'pagination-test',
+      members: { me: { id: 'bot', permissions: { has: () => true } } },
+      channels: {
+        fetch: vi.fn().mockResolvedValue(new Map<string, object>([
+          [categoryId, { type: ChannelType.GuildCategory }],
+          [channel.id, channel],
+        ])),
+        create: vi.fn().mockResolvedValue({ send: vi.fn().mockResolvedValue({}) }),
+      },
+    } as unknown as Guild;
+    return { guild, channel };
+  }
+
+  function pageMessages(ids: number[]) {
+    return new Collection(ids.map((id) => [String(id), {
+      id: String(id),
+      author: { id: 'member' },
+      // Inside the current JST day so the scan keeps paging backwards.
+      createdTimestamp: new Date('2026-11-12T02:00:00Z').getTime(),
+      content: 'ユーザーの投稿',
+    }]));
+  }
+
+  it('reports a stuck cursor instead of looping on unchanged message history', async () => {
+    // Both pages return the same 100 full messages, so the cursor never advances.
+    const stuckPage = pageMessages(Array.from({ length: 100 }, (_, i) => 202 - i));
+    const readHistory = vi.fn().mockResolvedValue(stuckPage);
+    const { guild, channel } = makePaginationGuild(readHistory);
+
+    const result = await runLifecycleForGuild(guild, categoryId, refDate);
+
+    expect(readHistory).toHaveBeenCalledTimes(2);
+    expect(readHistory).toHaveBeenNthCalledWith(2, { before: '103', limit: 100, cache: false });
+    expect(channel.send).not.toHaveBeenCalled();
+    expect(result.confirmSentChannels).toEqual([]);
+    expect(result.errors).toEqual([
+      expect.stringContaining('Discord did not advance the message history cursor'),
+    ]);
+  });
+
+  it('pages through a full page of unrelated history before sending the confirmation', async () => {
+    const readHistory = vi.fn()
+      .mockResolvedValueOnce(pageMessages(Array.from({ length: 100 }, (_, i) => 300 - i)))
+      .mockResolvedValueOnce(new Collection());
+    const { guild, channel } = makePaginationGuild(readHistory);
+
+    const result = await runLifecycleForGuild(guild, categoryId, refDate);
+
+    expect(readHistory).toHaveBeenCalledTimes(2);
+    expect(readHistory).toHaveBeenNthCalledWith(2, { before: '201', limit: 100, cache: false });
+    expect(result.confirmSentChannels).toEqual([channel.name]);
+    expect(channel.send).toHaveBeenCalledOnce();
+  });
+});
+
+describe('channelManager (runDailyLifecycle guild resolution)', () => {
+  it('throws when the configured guild cannot be found', async () => {
+    setConfig(configSchema.parse({
+      DISCORD_TOKEN: 'test', GUILD_ID: 'missing-guild', CATEGORY_ID: 'cat-123',
+    }));
+    const client = { guilds: { fetch: vi.fn().mockResolvedValue(null) } } as unknown as Client;
+
+    await expect(runDailyLifecycle(client, new Date('2026-11-12T03:00:00Z'))).rejects.toThrow(
+      /Guild with ID missing-guild not found/
+    );
   });
 });

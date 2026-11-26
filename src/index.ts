@@ -16,18 +16,6 @@ export interface ShutdownDependencies {
   client: Pick<Client, 'destroy'>;
 }
 
-const HEALTH_SERVER_CLOSE_TIMEOUT_MS = 5_000;
-
-function withTimeout<T>(promise: Promise<T>): Promise<T | void> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, HEALTH_SERVER_CLOSE_TIMEOUT_MS);
-  });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) clearTimeout(timer);
-  });
-}
-
 export function createShutdownHandler(
   { getCronJob, healthServer, client }: ShutdownDependencies
 ): (signal: string) => Promise<void> {
@@ -44,9 +32,7 @@ export function createShutdownHandler(
     }
 
     console.log('[App] Closing health check HTTP server...');
-    await withTimeout(
-      new Promise<void>((resolve) => healthServer.close(() => resolve()))
-    );
+    healthServer.close();
 
     try {
       console.log('[App] Destroying Discord client...');
@@ -136,9 +122,6 @@ async function main() {
 
   process.on('uncaughtException', (err) => {
     console.error('[App] Uncaught Exception:', err);
-    // The process is in an undefined state after an uncaught exception.
-    // Exit non-zero so the platform's restart policy recovers the bot.
-    process.exit(1);
   });
 
   // 4. Connect to Discord
