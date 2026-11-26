@@ -4,7 +4,10 @@ import {
   PermissionFlagsBits,
   SlashCommandBuilder,
 } from 'discord.js';
-import { runDailyLifecycle, type LifecycleResult } from '../services/channelManager.js';
+import { getConfig } from '../config.js';
+import { runDailyChannelBatch } from '../scheduler.js';
+import type { LifecycleResult } from '../services/channelManager.js';
+import { startAssignmentPosting } from '../services/assignmentPosting.js';
 import { replyToBatchFailure, sendBatchReport } from './batchReport.js';
 
 export const dailyBatchRunCommand = new SlashCommandBuilder()
@@ -24,14 +27,36 @@ export async function handleDailyBatchRun(
     return;
   }
 
+  const config = getConfig();
+  if (interaction.guildId !== config.GUILD_ID) {
+    await interaction.reply({
+      content: 'このサーバーでは定期バッチを実行できません。',
+      flags: [MessageFlags.Ephemeral],
+    });
+    return;
+  }
+
   await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
 
+  // Mirror the scheduler's invocation: create today's channel with the pending assignment
+  // topic and post the WebClass assignment list, so an admin-recovered day is complete.
+  // The poster is one-shot (stopped after the attempt) because the running scheduler's
+  // own retry loop recovers a temporary WebClass failure for the rest of the day.
+  const posting = config.WEBCLASS_ENABLED ? startAssignmentPosting(interaction.client) : null;
   let result: LifecycleResult;
   try {
-    result = await runDailyLifecycle(interaction.client);
+    const outcome = await runDailyChannelBatch(interaction.client, new Date(), {
+      createOnly: false,
+      assignmentPosting: posting,
+    });
+    result = outcome.result;
+    // Let the in-flight assignment post finish before the one-shot poster is stopped.
+    await outcome.assignmentPost;
   } catch (error) {
     await replyToBatchFailure(interaction, error);
     return;
+  } finally {
+    posting?.stop();
   }
 
   const summary = [
