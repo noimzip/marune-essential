@@ -191,8 +191,14 @@ async function executeDailyLifecycle(
     throw new Error(`Target category '${categoryId}' not found or is not a category channel.`);
   }
 
+  // category fetch has a GuildCategory type — permission resolution is required.
   const categoryPerms = category.permissionsFor?.(botMember);
-  if (categoryPerms && !categoryPerms.has(PermissionFlagsBits.ManageChannels)) {
+  if (!categoryPerms) {
+    throw new Error(
+      `Bot permissions in category '${category.name}' (${categoryId}) could not be resolved.`
+    );
+  }
+  if (!categoryPerms.has(PermissionFlagsBits.ManageChannels)) {
     throw new Error(
       `Bot lacks 'Manage Channels' permission in category '${category.name}' (${categoryId}).`
     );
