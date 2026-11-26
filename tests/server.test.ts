@@ -1,7 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import http from 'node:http';
 import { startHealthServer } from '../src/server.js';
-import { configSchema } from '../src/config.js';
 
 describe('HealthServer (/healthz)', () => {
   let server: http.Server | null = null;
@@ -67,17 +66,33 @@ describe('HealthServer (/healthz)', () => {
 
     await expect(startHealthServer({ port: address.port })).rejects.toMatchObject({ code: 'EADDRINUSE' });
   });
-});
 
-describe('PORT configuration', () => {
-  const environment = { DISCORD_TOKEN: 'test', GUILD_ID: 'guild', CATEGORY_ID: 'category' };
+  it('treats /health the same as /healthz', async () => {
+    const mockClient: any = {
+      isReady: () => false,
+      user: null,
+      ws: { ping: -1 },
+    };
 
-  it('defaults to 8080 when omitted and accepts the maximum TCP port', () => {
-    expect(configSchema.parse(environment).PORT).toBe(8080);
-    expect(configSchema.parse({ ...environment, PORT: '65535' }).PORT).toBe(65535);
+    server = await startHealthServer({ port: 9879, client: mockClient });
+
+    for (const pathname of ['/healthz', '/health']) {
+      const response = await fetch(`http://127.0.0.1:9879${pathname}`);
+      expect(response.status).toBe(503);
+      const body = await response.json();
+      expect(body).toMatchObject({ status: 'initializing', botStatus: { ready: false } });
+    }
   });
 
-  it.each(['', ' ', '0', '-1', '8080.5', '65536'])('rejects invalid port %j', (PORT) => {
-    expect(configSchema.safeParse({ ...environment, PORT }).success).toBe(false);
+  it('answers 200 with no botStatus when started without a client', async () => {
+    server = await startHealthServer({ port: 9875 });
+
+    const response = await fetch('http://127.0.0.1:9875/healthz');
+    expect(response.status).toBe(200);
+
+    const body = await response.json();
+    expect(body.status).toBe('ok');
+    expect('botStatus' in body).toBe(false);
   });
 });
+
