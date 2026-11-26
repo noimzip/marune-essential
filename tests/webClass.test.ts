@@ -188,3 +188,66 @@ describe('WebClass assignments', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('WebClass readList error branches', () => {
+  it.each([401, 403])('reports an expired session on HTTP %i', async (status) => {
+    const get = vi.fn().mockResolvedValue({ status: () => status, ok: () => false });
+    const dispose = vi.fn();
+    vi.mocked(request.newContext).mockResolvedValue({ get, dispose } as unknown as RequestContext);
+
+    await expect(createAssignmentService()(now)).rejects.toThrow('WebClass のセッションが無効です');
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('reports the HTTP status for a server error that is not an auth failure', async () => {
+    const get = vi.fn().mockResolvedValue({
+      status: () => 500,
+      ok: () => false,
+      headers: () => ({ 'content-type': 'application/json' }),
+    });
+    const dispose = vi.fn();
+    vi.mocked(request.newContext).mockResolvedValue({ get, dispose } as unknown as RequestContext);
+
+    await expect(createAssignmentService()(now)).rejects.toThrow('WebClass が HTTP 500 を返しました');
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('reports a schema failure when the courses payload changes shape', async () => {
+    const get = vi.fn(async (href: string) => {
+      const url = new URL(href);
+      if (url.pathname.endsWith('/courses')) {
+        return jsonResponse([{ group_id: 123, group_name: '' }]);
+      }
+      return jsonResponse([]);
+    });
+    const dispose = vi.fn();
+    vi.mocked(request.newContext).mockResolvedValue({ get, dispose } as unknown as RequestContext);
+
+    await expect(createAssignmentService()(now)).rejects.toThrow('WebClass の応答形式が変わったため');
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('reports a connection failure when the request itself throws', async () => {
+    const get = vi.fn().mockRejectedValue(new Error('network down'));
+    const dispose = vi.fn();
+    vi.mocked(request.newContext).mockResolvedValue({ get, dispose } as unknown as RequestContext);
+
+    await expect(createAssignmentService()(now)).rejects.toThrow('WebClass への接続に失敗しました');
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('reports unreadable deadlines from a contents listing', async () => {
+    const get = vi.fn(async (href: string) => {
+      const url = new URL(href);
+      if (url.pathname.endsWith('/courses')) {
+        return jsonResponse([{ group_id: 'new', group_name: 'プログラミング', year: 2026 }]);
+      }
+      return jsonResponse([{ contents_name: '課題', end_date: '2026-11-30 25:00:00', hidden_content: false }]);
+    });
+    const dispose = vi.fn();
+    vi.mocked(request.newContext).mockResolvedValue({ get, dispose } as unknown as RequestContext);
+
+    await expect(createAssignmentService()(now)).rejects.toThrow('WebClass の締切日時を読み取れませんでした');
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+});
