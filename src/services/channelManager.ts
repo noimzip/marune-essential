@@ -14,6 +14,7 @@ import {
 import { getConfig } from '../config.js';
 import { runExclusiveBatch } from '../utils/batchExecution.js';
 import { toErrorDetail } from '../utils/errorUtils.js';
+import { findMessageByPredicate } from '../utils/messageHistory.js';
 import { calculateDiffDays, formatChannelName, getJSTParts } from '../utils/dateUtils.js';
 
 export const BUTTON_IDS = {
@@ -58,20 +59,20 @@ async function hasDailyDeletionNotice(
     throw new Error('Read Message History is required to check for an existing deletion confirmation.');
   }
 
-  let before: string | undefined;
-  while (true) {
-    const messages = await channel.messages.fetch({ before, limit: MESSAGE_PAGE_SIZE, cache: false });
-    if (messages.some(({ author, createdTimestamp, content }) => author.id === botMember.id
+  const notice = await findMessageByPredicate(
+    (options) => channel.messages.fetch({ ...options, cache: false }),
+    ({ author, createdTimestamp, content }) =>
+      author.id === botMember.id
       && createdTimestamp >= dayStart && createdTimestamp < nextDayStart
-      && (content.startsWith(DELETE_CONFIRM_HEADING) || content.startsWith(DISPOSABLE_POSTPONE_MARKER)))) {
-      return true;
+      && (content.startsWith(DELETE_CONFIRM_HEADING) || content.startsWith(DISPOSABLE_POSTPONE_MARKER)),
+    {
+      limit: MESSAGE_PAGE_SIZE,
+      // Confirmation notices are only sent for the current JST day; stop once
+      // older history is reached.
+      shouldStop: ({ createdTimestamp }) => createdTimestamp < dayStart,
     }
-
-    const oldest = messages.last();
-    if (!oldest || oldest.createdTimestamp < dayStart || messages.size < MESSAGE_PAGE_SIZE) return false;
-    if (oldest.id === before) throw new Error('Discord did not advance the message history cursor.');
-    before = oldest.id;
-  }
+  );
+  return notice !== null;
 }
 
 async function deleteExpiredChannel(

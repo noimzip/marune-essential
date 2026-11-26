@@ -8,6 +8,7 @@ import {
   type TextChannel,
 } from 'discord.js';
 import { getConfig } from '../config.js';
+import { findMessageByPredicate } from '../utils/messageHistory.js';
 import { calculateDiffDays, formatJSTDateSlash } from '../utils/dateUtils.js';
 import { ASSIGNMENT_FAILURE_HEADING, ASSIGNMENT_MESSAGE_HEADING, formatAssignmentFailureMessage, formatAssignmentMessage } from './assignmentMessages.js';
 import { type Assignment, getUpcomingAssignments, WebClassError, WEBCLASS_RETRY_INTERVAL_MS } from './webClass.js';
@@ -38,17 +39,12 @@ async function findBotPost(
   heading: string,
 ): Promise<boolean> {
   const limit = 100;
-  let before: Snowflake | undefined;
-  while (true) {
-    const messages = await channel.messages.fetch({ before, limit, cache: false });
-    if (messages.some(({ author, content }) => author.id === botId && content.startsWith(heading))) {
-      return true;
-    }
-    if (messages.size < limit) return false;
-    const oldest = messages.lastKey();
-    if (!oldest || oldest === before) throw new Error('Discord did not advance the message history cursor.');
-    before = oldest;
-  }
+  const post = await findMessageByPredicate(
+    (options) => channel.messages.fetch({ ...options, cache: false }),
+    ({ author, content }) => author.id === botId && content.startsWith(heading),
+    { limit }
+  );
+  return post !== null;
 }
 
 /** Thrown when the bot lacks ReadMessageHistory: retrying cannot succeed until an operator intervenes. */
