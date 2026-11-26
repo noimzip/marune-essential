@@ -153,7 +153,7 @@ docker compose up -d
    - `GUILD_ID`: 対象サーバーID
    - `CATEGORY_ID`: 対象カテゴリID
    - `TZ`: `Asia/Tokyo`
-   - `WEBCLASS_ENABLED`: `false`（既定値）
+   - `WEBCLASS_ENABLED`: `false`（既定値。`true` / `false` は大文字小文字を区別しません）
 5. デプロイ完了後、`/healthz` によるヘルスチェックが有効化され、24/7常時稼働します。
 
 ### 2. Render でのデプロイ

@@ -10,7 +10,16 @@ export async function startHealthServer(options: HealthServerOptions): Promise<h
   const { port, client } = options;
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    let url: URL;
+    try {
+      url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      // Malformed request-target or Host header: answer 400 instead of
+      // letting the exception escape the handler and crash the process.
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Bad Request' }));
+      return;
+    }
 
     if (url.pathname === '/healthz' || url.pathname === '/health') {
       const isBotReady = client ? client.isReady() : true;
